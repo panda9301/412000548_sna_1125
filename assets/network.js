@@ -3,6 +3,7 @@
   const data = JSON.parse(document.getElementById('network-data').textContent);
   const sizeSelect = document.getElementById('size-select');
   const colorSelect = document.getElementById('color-select');
+  const layoutSelect = document.getElementById('layout-select');
   const viewTitle = document.getElementById('view-title');
   const legendBox = document.getElementById('legend');
   const infoBox = document.getElementById('selected-info');
@@ -28,6 +29,8 @@
   // 預設選取第一個分群演算法（若無則不上色）
   const defaultColor = data.colorColumns.length ? data.colorColumns[0] : '';
   fillSelect(colorSelect, [['', '（不上色）'], ...data.colorColumns.map(c => [c, c])], defaultColor);
+  // 節點排列：預設依第一個分群演算法聚集；選「原始排列」則回到 Block 3-1 算好的位置
+  fillSelect(layoutSelect, [['', '（原始排列）'], ...data.colorColumns.map(c => [c, '依 ' + c + ' 分群聚集'])], defaultColor);
 
   // ── 大小與顏色的對應 ──
   function range(column) {
@@ -65,6 +68,65 @@
       if (!moved) break;
     }
     return points;
+  }
+
+  // ── 【功能 3】依分群排列：同一群聚在一起，不同群之間拉開距離 ──
+  // 每一群依人數決定所需的圓形範圍，各群的中心沿著大圓排開，群與群之間留 GROUP_GAP 的空隙；
+  // 群內節點保留原本的相對位置（原本靠近的仍然靠近），最後再推開一次確保不重疊。
+  const GROUP_GAP = (MAX_SIZE * 2 + NODE_GAP) * 3;
+  const layoutCache = {};
+  function groupLayout(column) {
+    if (!column) return basePositions;
+    if (layoutCache[column]) return layoutCache[column];
+    const d = MAX_SIZE * 2 + NODE_GAP;
+    const groups = new Map();
+    data.nodes.forEach((n, i) => {
+      const key = n.values[column] === null || n.values[column] === undefined ? MISSING : n.values[column];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+    });
+    // 依圖例順序排列各群（C1 最大的一群在前）
+    const order = (data.categoryOrder[column] || []).filter(k => groups.has(k));
+    groups.forEach((_, k) => { if (!order.includes(k)) order.push(k); });
+    const radius = k => d * Math.sqrt(groups.get(k).length) * 0.62 + d / 2;
+
+    // 各群中心：沿著大圓依各群大小分配角度
+    const centers = {};
+    if (order.length === 1) {
+      centers[order[0]] = { x: 0, y: 0 };
+    } else {
+      const arcs = order.map(k => radius(k) * 2 + GROUP_GAP);
+      const total = arcs.reduce((a, b) => a + b, 0);
+      const ringRadius = Math.max(total / (2 * Math.PI), Math.max(...order.map(radius)) + GROUP_GAP);
+      let angle = -Math.PI / 2;
+      order.forEach((k, i) => {
+        const half = arcs[i] / total * Math.PI;
+        angle += half;
+        centers[k] = { x: ringRadius * Math.cos(angle), y: ringRadius * Math.sin(angle) };
+        angle += half;
+      });
+    }
+
+    // 群內：保留原本的相對位置，縮放到該群的範圍內
+    const points = data.nodes.map(() => ({ x: 0, y: 0 }));
+    order.forEach(k => {
+      const members = groups.get(k), r = radius(k), c = centers[k];
+      const cx = members.reduce((a, i) => a + basePositions[i].x, 0) / members.length;
+      const cy = members.reduce((a, i) => a + basePositions[i].y, 0) / members.length;
+      const far = Math.max(1, ...members.map(i => Math.hypot(basePositions[i].x - cx, basePositions[i].y - cy)));
+      members.forEach(i => {
+        points[i] = { x: c.x + (basePositions[i].x - cx) / far * (r - d / 2),
+                      y: c.y + (basePositions[i].y - cy) / far * (r - d / 2) };
+      });
+    });
+    layoutCache[column] = spreadNodes(points);
+    return layoutCache[column];
+  }
+
+  function applyLayout() {
+    const p = groupLayout(layoutSelect.value);
+    nodes.update(data.nodes.map((n, i) => ({ id: n.id, x: p[i].x, y: p[i].y })));
+    network.fit({ animation: { duration: 500 } });
   }
 
   function categoryColors(column) {
@@ -151,7 +213,8 @@
     })));
   }
 
-  const positions = spreadNodes(data.nodes);
+  const basePositions = spreadNodes(data.nodes);       // 原始排列（Block 3-1 的座標，已推開不重疊）
+  const positions = groupLayout(layoutSelect.value);    // 開頁時的排列（預設依第一個分群聚集）
   const nodes = new vis.DataSet(data.nodes.map((n, i) => ({ id: n.id, label: n.label, x: positions[i].x, y: positions[i].y, hidden: false })));
   const edges = new vis.DataSet(data.edges.map(e => ({ ...e, hidden: false })));
   const network = new vis.Network(document.getElementById('network'), { nodes, edges }, {
@@ -170,12 +233,14 @@
       return { id: n.id, size: sizeOf(n), title: tooltip(n, sizeColumn, colorColumn),
                color: { background: c, border: '#5b6b7c', highlight: { background: '#dd9858', border: '#af6826' }, hover: { background: c, border: '#263445' } } };
     }));
-    viewTitle.textContent = '大小：' + (sizeColumn || '固定') + '｜顏色：' + (colorColumn || '不上色');
+    viewTitle.textContent = '大小：' + (sizeColumn || '固定') + '｜顏色：' + (colorColumn || '不上色')
+      + '｜排列：' + (layoutSelect.value ? '依 ' + layoutSelect.value + ' 聚集' : '原始');
     renderLegend(sizeColumn, colorColumn);
   }
 
   sizeSelect.addEventListener('change', refresh);
   colorSelect.addEventListener('change', refresh);
+  layoutSelect.addEventListener('change', () => { applyLayout(); refresh(); });
 
   network.on('selectNode', params => {
     const selectedId = params.nodes[0];
