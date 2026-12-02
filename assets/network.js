@@ -1,6 +1,4 @@
 
-// Block 3-V：往後若要用 vibe coding 增加互動功能，可從這個檔案修改。
-// 選單、圖例、節點資訊都依 network-data 裡的欄位自動產生，欄位數量不固定。
 (() => {
   const data = JSON.parse(document.getElementById('network-data').textContent);
   const sizeSelect = document.getElementById('size-select');
@@ -11,21 +9,10 @@
 
   const PALETTE = ['#4e79a7','#f28e2b','#e15759','#76b7b2','#59a14f','#edc948','#b07aa1','#ff9da7','#9c755f','#8cd17d'];
   const DEFAULT_COLOR = '#4d91c5', OTHER_COLOR = '#b8c2cc', MISSING_COLOR = '#e3e7ec';
-  const GRADIENT = [[219, 233, 246], [8, 81, 156]];   // 數值上色：淺 → 深
+  const GRADIENT = [[219, 233, 246], [8, 81, 156]];
   const OTHER = '其他', MISSING = '（無資料）';
-  // ── 密集網絡的自動調整：節點、連線越多，圓點越小、號碼先藏起來、連線越淡越細 ──
-  const NODE_COUNT = data.nodes.length, EDGE_COUNT = data.edges.length;
-  // 改善 1：節點越多，圓點自動縮小（40 個節點以內維持原大小，最小縮到 35%）
-  const SIZE_SCALE = Math.min(1, Math.max(0.35, Math.sqrt(40 / Math.max(NODE_COUNT, 1))));
-  const MIN_SIZE = 14 * SIZE_SCALE, MAX_SIZE = 48 * SIZE_SCALE;   // 節點半徑範圍；排開節點時一律以 MAX_SIZE 計算
-  const FIXED_SIZE = 20 * SIZE_SCALE, MISSING_SIZE = 8 * SIZE_SCALE;
-  const NODE_GAP = 6 * SIZE_SCALE;      // 兩個節點邊緣之間至少留的空隙
-  // 改善 2：節點超過 60 個時先隱藏號碼，滑過或點選節點才顯示
-  const HIDE_LABELS = NODE_COUNT > 60;
-  // 改善 3：連線越多，顏色越淡、線越細
-  const EDGE_STYLE = EDGE_COUNT > 1000 ? { color: 'rgba(120,145,170,0.12)', width: 0.4 }
-                   : EDGE_COUNT > 300  ? { color: 'rgba(120,145,170,0.30)', width: 0.8 }
-                   : { color: '#b6c4d2', width: 1.4 };
+  const MIN_SIZE = 14, MAX_SIZE = 48;
+  const NODE_GAP = 6;
 
   const fmt = v => (v === null || v === undefined) ? '—'
     : (typeof v === 'number' ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : String(v));
@@ -38,7 +25,9 @@
     }));
   }
   fillSelect(sizeSelect, [['', '（固定大小）'], ...data.numericColumns.map(c => [c, c])], data.defaultSize || '');
-  fillSelect(colorSelect, [['', '（不上色）'], ...data.colorColumns.map(c => [c, c])], '');
+  // 預設選取第一個分群演算法（若無則不上色）
+  const defaultColor = data.colorColumns.length ? data.colorColumns[0] : '';
+  fillSelect(colorSelect, [['', '（不上色）'], ...data.colorColumns.map(c => [c, c])], defaultColor);
 
   // ── 大小與顏色的對應 ──
   function range(column) {
@@ -49,13 +38,12 @@
   const mix = t => 'rgb(' + GRADIENT[0].map((a, i) => Math.round(a + (GRADIENT[1][i] - a) * t)).join(',') + ')';
 
   function sizeFunction(column) {
-    if (!column) return () => FIXED_SIZE;
+    if (!column) return () => 20;
     const r = range(column);
-    return node => { const t = scale(node.values[column], r); return t === null ? MISSING_SIZE : MIN_SIZE + t * (MAX_SIZE - MIN_SIZE); };
+    return node => { const t = scale(node.values[column], r); return t === null ? 8 : MIN_SIZE + t * (MAX_SIZE - MIN_SIZE); };
   }
 
   // ── 節點不重疊：開頁時把太近的節點推開一次，之後位置固定 ──
-  // 以最大半徑計算間距，所以不論切換到哪個欄位，節點都不會重疊。
   function spreadNodes(list) {
     const minDistance = MAX_SIZE * 2 + NODE_GAP;
     const points = list.map(n => ({ x: n.x, y: n.y }));
@@ -66,7 +54,7 @@
           let dx = points[j].x - points[i].x, dy = points[j].y - points[i].y;
           let distance = Math.hypot(dx, dy);
           if (distance >= minDistance) continue;
-          if (distance < 0.01) { dx = Math.cos(i + j); dy = Math.sin(i + j); distance = 1; }   // 完全重疊時隨便選個方向
+          if (distance < 0.01) { dx = Math.cos(i + j); dy = Math.sin(i + j); distance = 1; }
           const push = (minDistance - distance) / 2 + 0.5;
           const ux = dx / distance, uy = dy / distance;
           points[i].x -= ux * push; points[i].y -= uy * push;
@@ -134,30 +122,46 @@
       ...Object.entries(node.values).map(([k, v]) => el('div', null, k + '：' + fmt(v))));
   }
 
+  // ── 【功能 2】Ego-network 過濾：點擊節點時只保留自己、鄰居與相連的邊 ──
+  function filterEgoNetwork(selectedId) {
+    if (!selectedId) {
+      // 未選取任何節點時，全部顯示
+      nodes.update(data.nodes.map(n => ({ id: n.id, hidden: false })));
+      edges.update(data.edges.map(e => ({ id: e.id, hidden: false })));
+      return;
+    }
+
+    // 找出所有與 selectedId 直接相連的鄰居節點
+    const egoNodeIds = new Set([selectedId]);
+    data.edges.forEach(e => {
+      if (e.from === selectedId) egoNodeIds.add(e.to);
+      if (e.to === selectedId) egoNodeIds.add(e.from);
+    });
+
+    // 只顯示 Ego-network 內的節點，其餘隱藏
+    nodes.update(data.nodes.map(n => ({
+      id: n.id,
+      hidden: !egoNodeIds.has(n.id)
+    })));
+
+    // 只顯示兩端都在 Ego-network 內的邊（包含中心點與鄰居之間、以及鄰居彼此之間的連線）
+    edges.update(data.edges.map(e => ({
+      id: e.id,
+      hidden: !(egoNodeIds.has(e.from) && egoNodeIds.has(e.to))
+    })));
+  }
+
   const positions = spreadNodes(data.nodes);
-  const nodes = new vis.DataSet(data.nodes.map((n, i) => ({ id: n.id, label: HIDE_LABELS ? '' : n.label, x: positions[i].x, y: positions[i].y })));
-  const edges = new vis.DataSet(data.edges);
+  const nodes = new vis.DataSet(data.nodes.map((n, i) => ({ id: n.id, label: n.label, x: positions[i].x, y: positions[i].y, hidden: false })));
+  const edges = new vis.DataSet(data.edges.map(e => ({ ...e, hidden: false })));
   const network = new vis.Network(document.getElementById('network'), { nodes, edges }, {
     autoResize: true,
     physics: false,
     interaction: { dragNodes:true, dragView:true, zoomView:true, hover:true },
     nodes: { shape:'dot', borderWidth:1.5, font:{ size:15, color:'#263445' } },
-    edges: { color:{color:EDGE_STYLE.color,highlight:'#7297b7',hover:'#7297b7'}, width:EDGE_STYLE.width, selectionWidth:1.5,
-             smooth:false, arrows: { to: { enabled: data.directed } } }
+    edges: { color:{color:'#b6c4d2',highlight:'#7297b7'}, width:1.4, smooth:false, arrows: { to: { enabled: data.directed } } }
   });
 
-  // 改善 2：號碼隱藏時，滑過或點選的節點才顯示號碼
-  let selectedId = null;
-  const labelOf = id => (data.nodes.find(n => n.id === id) || {}).label || '';
-  function showLabel(id, visible) { if (HIDE_LABELS && id !== null) nodes.update({ id, label: visible ? labelOf(id) : '' }); }
-  if (HIDE_LABELS) {
-    const help = document.querySelector('.help');
-    if (help) help.textContent += ' 節點較多，號碼先隱藏：滑鼠移到節點上或點選節點才會顯示。';
-    network.on('hoverNode', params => showLabel(params.node, true));
-    network.on('blurNode', params => { if (params.node !== selectedId) showLabel(params.node, false); });
-  }
-
-  // 只更新節點大小與顏色，不重新建立 network，維持節點座標。
   function refresh() {
     const sizeColumn = sizeSelect.value, colorColumn = colorSelect.value;
     const sizeOf = sizeFunction(sizeColumn), colorOf = colorFunction(colorColumn);
@@ -172,10 +176,17 @@
 
   sizeSelect.addEventListener('change', refresh);
   colorSelect.addEventListener('change', refresh);
+
   network.on('selectNode', params => {
-    if (selectedId !== params.nodes[0]) showLabel(selectedId, false);
-    selectedId = params.nodes[0]; showLabel(selectedId, true); displaySelection(selectedId);
+    const selectedId = params.nodes[0];
+    displaySelection(selectedId);
+    filterEgoNetwork(selectedId);
   });
-  network.on('deselectNode', () => { showLabel(selectedId, false); selectedId = null; displaySelection(null); });
+
+  network.on('deselectNode', () => {
+    displaySelection(null);
+    filterEgoNetwork(null);
+  });
+
   refresh();
 })();
